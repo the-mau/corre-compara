@@ -1,7 +1,8 @@
 import os
+import secrets
 from typing import Any
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 
@@ -50,4 +51,16 @@ async def get_current_user(
         )
 
     return {"id": user_id, "email": email, "claims": payload}
+
+
+def require_admin(x_admin_key: str | None = Header(default=None, alias="X-Admin-Key")) -> None:
+    expected = os.getenv("ADMIN_API_KEY", "").strip()
+    if not expected or not x_admin_key:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Admin key inválida")
+    try:
+        matches = secrets.compare_digest(x_admin_key, expected)
+    except Exception:
+        matches = False
+    if not matches:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Admin key inválida")
 
