@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.dependencies import get_current_user
 from db.connection import get_db
 from services.mailer import confirmation_html, send_email
-from services.rate_limit import alerts_by_ip, client_ip_from
+from services.rate_limit import alert_emails, alerts_by_ip, client_ip_from
 
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
@@ -100,6 +100,11 @@ async def create_public_alert(
     ).scalar_one()
     if int(active_count) >= 20:
         raise HTTPException(status_code=400, detail="Este correo ya tiene 20 alertas activas")
+    if not alert_emails.allow(email):
+        raise HTTPException(
+            status_code=429,
+            detail="Ya enviamos varios correos a esta dirección. Intenta más tarde.",
+        )
 
     row = (
         await db.execute(
