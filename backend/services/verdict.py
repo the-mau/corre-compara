@@ -120,6 +120,7 @@ async def product_verdict(db: AsyncSession, product_id: UUID) -> dict[str, Any]:
           FROM price_history
           WHERE listing_id = l.id
             AND price IS NOT NULL
+            AND condition = 'new'
           ORDER BY scraped_at DESC, id DESC
           LIMIT 1
         ) ph ON true
@@ -135,6 +136,7 @@ async def product_verdict(db: AsyncSession, product_id: UUID) -> dict[str, Any]:
         WHERE COALESCE(l.product_id, ph.product_id) = :product_id
           AND ph.scraped_at >= now() - make_interval(days => :days)
           AND ph.price IS NOT NULL
+          AND ph.condition = 'new'
         """
     )
     params = {"product_id": str(product_id)}
