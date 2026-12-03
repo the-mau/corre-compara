@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -9,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.dependencies import require_admin
 from db.connection import get_db
 from services.alerts_job import evaluate_alerts
+from services.ingest import approve_quarantine, list_quarantine, reject_quarantine
+from services.ingest_watch import review_ingest
 from services.pricing import insert_price_batch, sync_amazon_listings, upsert_listings
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -128,9 +131,72 @@ async def load_listings(
     return result
 
 
+def _quarantine_row(row: dict[str, Any]) -> dict[str, Any]:
+    payload = row["payload"]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    return {
+        "id": str(row["id"]),
+        "collector": row["collector"],
+        "run_id": row["run_id"],
+        "listing_id": None if row["listing_id"] is None else str(row["listing_id"]),
+        "payload": payload,
+        "reason": row["reason"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "reviewed_at": row["reviewed_at"],
+    }
+
+
+@router.get("/quarantine")
+async def get_quarantine(
+    status: str = "pending",
+    _: None = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    if status not in {"pending", "approved", "rejected"}:
+        raise HTTPException(status_code=400, detail="status debe ser pending, approved o rejected")
+    rows = await list_quarantine(db, status=status)
+    return [_quarantine_row(row) for row in rows]
+
+
+@router.post("/quarantine/{quarantine_id}/approve")
+async def approve_quarantine_row(
+    quarantine_id: UUID,
+    _: None = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    result = await approve_quarantine(db, str(quarantine_id))
+    error = result.get("error")
+    if error == "not_found":
+        raise HTTPException(status_code=404, detail="No está en cuarentena")
+    if error == "not_pending":
+        raise HTTPException(status_code=409, detail="Esa fila ya se revisó")
+    if error == "no_price":
+        raise HTTPException(status_code=400, detail="Esa fila no tiene precio")
+    return result
+
+
+@router.post("/quarantine/{quarantine_id}/reject")
+async def reject_quarantine_row(
+    quarantine_id: UUID,
+    _: None = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    result = await reject_quarantine(db, str(quarantine_id))
+    error = result.get("error")
+    if error == "not_found":
+        raise HTTPException(status_code=404, detail="No está en cuarentena")
+    if error == "not_pending":
+        raise HTTPException(status_code=409, detail="Esa fila ya se revisó")
+    return result
+
+
 @router.post("/cron/run")
 async def run_cron(
     _: None = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    return await evaluate_alerts(db)
+    alerts = await evaluate_alerts(db)
+    alerts["watch"] = await review_ingest(db)
+    return alerts
