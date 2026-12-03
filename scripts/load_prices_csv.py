@@ -4,13 +4,15 @@
 Columnas: store, external_id, size, price, in_stock.
 Opcionales: currency (MXN), shipping_cost, seller, condition (new), source (csv).
 
-Uso, desde la raíz del repo, con DATABASE_URL en el entorno o en backend/.env:
+Uso, desde la raíz del repo. Define DATABASE_URL (no la pongas en el archivo):
 
-    python scripts/load_prices_csv.py precios.csv
+    python scripts/load_prices_csv.py --dry-run precios-carga.csv
+    python scripts/load_prices_csv.py precios-carga.csv
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import csv
 import sys
@@ -61,10 +63,20 @@ def _optional(row: dict[str, str | None], name: str) -> str | None:
     return cleaned or None
 
 
-async def main() -> int:
-    if len(sys.argv) != 2:
-        raise SystemExit("Uso: python scripts/load_prices_csv.py precios.csv")
-    path = Path(sys.argv[1])
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Carga un CSV de precios.")
+    parser.add_argument("csv", help="Ruta del CSV")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Muestra qué se insertaría, sin escribir en la base",
+    )
+    return parser.parse_args(argv)
+
+
+async def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    path = Path(args.csv)
     if not path.is_file():
         raise SystemExit(f"No existe el archivo {path}")
 
@@ -73,12 +85,20 @@ async def main() -> int:
         raise SystemExit("El CSV no tiene filas")
 
     async with async_session_maker() as session:
-        result = await insert_price_batch(session, rows, source="csv")
-        await session.commit()
+        result = await insert_price_batch(session, rows, source="csv", dry_run=args.dry_run)
+        if args.dry_run:
+            await session.rollback()
+        else:
+            await session.commit()
 
-    print(
-        f"insertados={result['inserted']} errores={len(result['errors'])}"
-    )
+    verb = "insertaría" if args.dry_run else "insertados"
+    print(f"{verb}={result['inserted']} errores={len(result['errors'])}")
+    for item in result.get("planned") or []:
+        print(
+            "fila {row}: listing={listing_id} store={store} external_id={external_id} "
+            "size={size} price={price} shipping_cost={shipping_cost} seller={seller} "
+            "condition={condition} currency={currency} source={source}".format(**item)
+        )
     for error in result["errors"]:
         print(f"fila {error.get('row')}: {error.get('error')}")
     return 0 if not result["errors"] else 1

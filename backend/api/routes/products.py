@@ -63,7 +63,7 @@ async def get_product(
 ) -> dict[str, Any]:
     sql = text(
         """
-        SELECT id, name, brand, model_code, category, subcategory, image_url, asin, amazon_url, created_at
+        SELECT id, name, brand, model_code, category, subcategory, image_url, asin, created_at
         FROM products
         WHERE id = :id
         """

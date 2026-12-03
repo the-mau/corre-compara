@@ -21,7 +21,6 @@ class ProductV1(BaseModel):
 
 class ProductDetailV1(ProductV1):
     sizes: list[str] = Field(default_factory=list, description="Tallas con listing activo.")
-    amazon_url: str | None = None
 
 
 class PriceOfferV1(BaseModel):
@@ -122,3 +121,25 @@ class VerdictV1(BaseModel):
         default=None,
         description="Por qué no hay veredicto. Nulo cuando verdict tiene valor.",
     )
+
+
+class CollectorRunV1(BaseModel):
+    """Totales de la última corrida de un recolector. Sin payloads ni identificadores de filas."""
+
+    name: str
+    last_run_at: datetime
+    accepted: int
+    quarantined: int
+    rejected: int
+
+
+class StatusV1(BaseModel):
+    """Agregados públicos de la ingesta. No incluye llaves, correos ni precios individuales."""
+
+    last_ingest_at: datetime | None = None
+    ingested_24h: int
+    quarantined_pending: int
+    listings_total: int
+    listings_with_price_24h: int
+    listings_stale_48h: int
+    collectors: list[CollectorRunV1] = Field(default_factory=list)

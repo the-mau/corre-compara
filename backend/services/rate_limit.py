@@ -71,6 +71,7 @@ class EmailSendLimit:
         return True
 
 
+ingest_by_key = SlidingWindow(limit=12, window_seconds=60 * 60)
 alerts_by_ip = SlidingWindow(limit=10, window_seconds=60 * 60)
 requests_by_ip = SlidingWindow(limit=10, window_seconds=60 * 60)
 v1_by_ip = SlidingWindow(limit=60, window_seconds=60)

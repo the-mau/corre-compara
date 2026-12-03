@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from api.routes.admin import router as admin_router
 from api.routes.alerts import router as alerts_router
 from api.routes.go import router as go_router
+from api.routes.ingest import router as ingest_router
 from api.routes.products import router as products_router
 from api.routes.prices import router as prices_router
 from api.routes.requests import router as requests_router
@@ -55,6 +56,7 @@ app.include_router(prices_router)
 app.include_router(alerts_router)
 app.include_router(users_router)
 app.include_router(go_router)
+app.include_router(ingest_router)
 app.include_router(admin_router)
 app.include_router(requests_router)
 

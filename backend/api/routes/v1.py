@@ -6,7 +6,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.connection import get_db
-from models.v1 import PriceOfferV1, PricePointV1, ProductDetailV1, ProductV1, VerdictV1
+from models.v1 import PriceOfferV1, PricePointV1, ProductDetailV1, ProductV1, StatusV1, VerdictV1
+from services.ingest import public_status
 from services.pricing import product_sizes, store_label
 from services.rate_limit import client_ip_from, v1_by_ip
 from services.verdict import offer_total, product_verdict
@@ -33,7 +34,7 @@ async def _require_product(db: AsyncSession, product_id: UUID) -> dict[str, Any]
         await db.execute(
             text(
                 """
-                SELECT id, name, brand, model_code, category, subcategory, image_url, asin, amazon_url
+                SELECT id, name, brand, model_code, category, subcategory, image_url, asin
                 FROM products
                 WHERE id = :id
                 """
@@ -209,3 +210,18 @@ async def get_history(
 async def get_verdict(id: UUID, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     await _require_product(db, id)
     return await product_verdict(db, id)
+
+
+@router.get(
+    "/status",
+    response_model=StatusV1,
+    summary="Estado de la ingesta",
+    description=(
+        "Agregados de las últimas cargas de precio. "
+        "No incluye llaves, correos, notas ni el contenido de una fila."
+    ),
+    dependencies=[Depends(limit_v1)],
+    responses={429: {"description": _TOO_MANY}},
+)
+async def get_status(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    return await public_status(db)
