@@ -8,11 +8,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from services.ingest_watch import listings_stale_alert  # noqa: E402
 
 API = "http://127.0.0.1:8098"
 RESEND = "http://127.0.0.1:8767"
@@ -44,7 +48,7 @@ def sql(statement: str) -> str:
     if not os.environ.get("PGPASSWORD"):
         raise SystemExit("Define PGPASSWORD")
     result = subprocess.run(
-        ["psql", "-h", "127.0.0.1", "-U", "pilot", "-d", "corre_pilot", "-At", "-c", statement],
+        ["psql", "-q", "-h", "127.0.0.1", "-U", "pilot", "-d", "corre_pilot", "-At", "-c", statement],
         check=True,
         capture_output=True,
         text=True,
@@ -117,6 +121,7 @@ def main() -> None:
             f"""
             DELETE FROM products WHERE id = '{PRODUCT}';
             DELETE FROM price_quarantine WHERE run_id IN ('run-origen', 'run-confirma', 'run-compartido');
+            DELETE FROM ingest_runs WHERE collector IN ('recolector-a', 'recolector-b');
             INSERT INTO products (id, name, brand, model_code, category, amazon_url)
             VALUES (
               '{PRODUCT}', 'Tenis Público', 'Prueba', 'PUB-1', 'tenis',
@@ -252,6 +257,125 @@ def main() -> None:
             "amazon_url" not in site.text and TAGGED not in blob and "tag=" not in blob,
             site.text[:240],
         )
+        check("el 30% exacto no alerta", listings_stale_alert(6, 20) is False)
+        check("más del 30% de quienes tienen historial sí alerta", listings_stale_alert(8, 20) is True)
+        check("sin listings con historial no alerta", listings_stale_alert(0, 0) is False)
+
+        product_stale = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        sql(f"DELETE FROM products WHERE id = '{product_stale}';")
+        fresh = httpx.get(f"{API}/v1/status", timeout=15).json()
+        stale0 = fresh["listings_stale_48h"]
+        never0 = fresh["listings_never_priced"]
+        total0 = fresh["listings_total"]
+        sql(
+            f"""
+            INSERT INTO products (id, name, brand, model_code, category)
+            VALUES ('{product_stale}', 'Tenis Sin Precio', 'Prueba', 'STALE-1', 'tenis');
+            INSERT INTO listings (product_id, store, url, external_id, is_active)
+            VALUES ('{product_stale}', 'amazon_mx', 'https://example.test/nunca', 'B0NUNCA', true);
+            """
+        )
+        after_never = httpx.get(f"{API}/v1/status", timeout=15).json()
+        check(
+            "un listing sin historial no es stale",
+            after_never["listings_never_priced"] == never0 + 1
+            and after_never["listings_stale_48h"] == stale0
+            and after_never["listings_total"] == total0 + 1,
+            str({k: after_never[k] for k in ("listings_stale_48h", "listings_never_priced", "listings_total")}),
+        )
+        listing_old = sql(
+            f"""
+            INSERT INTO listings (product_id, store, url, external_id, is_active)
+            VALUES ('{product_stale}', 'amazon_mx', 'https://example.test/viejo', 'B0VIEJO', true)
+            RETURNING id;
+            """
+        )
+        sql(
+            f"""
+            INSERT INTO price_history (
+              listing_id, product_id, price, in_stock, currency, condition, source, scraped_at
+            )
+            VALUES (
+              '{listing_old}', '{product_stale}', 1000, true, 'MXN', 'new', 'manual',
+              now() - interval '49 hours'
+            );
+            """
+        )
+        after_old = httpx.get(f"{API}/v1/status", timeout=15).json()
+        check(
+            "un historial de más de 48 h sí es stale",
+            after_old["listings_stale_48h"] == stale0 + 1
+            and after_old["listings_never_priced"] == never0 + 1,
+            str(after_old["listings_stale_48h"]),
+        )
+
+        stale = after_old["listings_stale_48h"]
+        priced = after_old["listings_total"] - after_old["listings_never_priced"]
+        total = after_old["listings_total"]
+        extra_never = 0
+        while True:
+            found = None
+            for added in range(0, 400):
+                priced_after = priced + added
+                total_after = total + extra_never + added
+                if priced_after <= 0:
+                    continue
+                on_priced = (stale + added) / priced_after > 0.30
+                on_total = (stale + added) / total_after > 0.30
+                if on_priced and not on_total:
+                    found = added
+                    break
+            if found is not None:
+                break
+            extra_never += 5
+            if extra_never > 200:
+                raise SystemExit("no hubo un caso donde el denominador cambie el 30%")
+        if extra_never:
+            values = ",".join(
+                f"('{product_stale}', 'amazon_mx', 'https://example.test/n{n}', 'B0NUNCA{n}', true)"
+                for n in range(extra_never)
+            )
+            sql(f"INSERT INTO listings (product_id, store, url, external_id, is_active) VALUES {values}")
+        if found:
+            for n in range(found):
+                new_id = sql(
+                    f"""
+                    INSERT INTO listings (product_id, store, url, external_id, is_active)
+                    VALUES (
+                      '{product_stale}', 'amazon_mx', 'https://example.test/o{n}', 'B0OLD{n}', true
+                    )
+                    RETURNING id;
+                    """
+                )
+                sql(
+                    f"""
+                    INSERT INTO price_history (
+                      listing_id, product_id, price, in_stock, currency, condition, source, scraped_at
+                    )
+                    VALUES (
+                      '{new_id}', '{product_stale}', 900, true, 'MXN', 'new', 'manual',
+                      now() - interval '50 hours'
+                    );
+                    """
+                )
+        sql("DELETE FROM ingest_watch_notices WHERE condition = 'listings_stale_30pct';")
+        watched = httpx.get(f"{API}/v1/status", timeout=15).json()
+        watched_priced = watched["listings_total"] - watched["listings_never_priced"]
+        should = listings_stale_alert(watched["listings_stale_48h"], watched_priced)
+        would_use_total = watched["listings_total"] > 0 and (
+            watched["listings_stale_48h"] / watched["listings_total"] > 0.30
+        )
+        cron_stale = httpx.post(f"{API}/admin/cron/run", headers={"X-Admin-Key": ADMIN}, timeout=60)
+        sent = cron_stale.json().get("watch", {}).get("sent", [])
+        check(
+            "el 30% se calcula sobre los que tienen historial",
+            should is True
+            and would_use_total is False
+            and "listings_stale_30pct" in sent,
+            f"should={should} total={would_use_total} sent={sent} stale={watched['listings_stale_48h']} priced={watched_priced} total_n={watched['listings_total']}",
+        )
+        sql(f"DELETE FROM products WHERE id = '{product_stale}';")
+        sql("DELETE FROM ingest_watch_notices WHERE condition = 'listings_stale_30pct';")
     finally:
         api.terminate()
         try:

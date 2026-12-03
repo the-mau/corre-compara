@@ -141,5 +141,10 @@ class StatusV1(BaseModel):
     quarantined_pending: int
     listings_total: int
     listings_with_price_24h: int
-    listings_stale_48h: int
+    listings_stale_48h: int = Field(
+        description="Listings activos con historial cuya última observación tiene más de 48 horas.",
+    )
+    listings_never_priced: int = Field(
+        description="Listings activos que no tienen ninguna fila en price_history. No disparan alerta.",
+    )
     collectors: list[CollectorRunV1] = Field(default_factory=list)

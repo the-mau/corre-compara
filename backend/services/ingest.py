@@ -689,6 +689,42 @@ async def reject_quarantine(db: AsyncSession, quarantine_id: str) -> dict[str, A
     return {"status": "rejected"}
 
 
+_LISTING_COVERAGE = text(
+    """
+    SELECT
+      count(*) FILTER (
+        WHERE l.is_active
+          AND latest.scraped_at IS NOT NULL
+          AND latest.scraped_at < now() - interval '48 hours'
+      ) AS listings_stale_48h,
+      count(*) FILTER (
+        WHERE l.is_active
+          AND latest.scraped_at IS NULL
+      ) AS listings_never_priced,
+      count(*) FILTER (
+        WHERE l.is_active
+          AND latest.scraped_at IS NOT NULL
+      ) AS listings_priced
+    FROM listings l
+    LEFT JOIN LATERAL (
+      SELECT max(ph.scraped_at) AS scraped_at
+      FROM price_history ph
+      WHERE ph.listing_id = l.id
+    ) latest ON true
+    """
+)
+
+
+async def listing_coverage(db: AsyncSession) -> dict[str, int]:
+    """Stale es la última observación con más de 48 h. Quien nunca tuvo precio no entra."""
+    row = (await db.execute(_LISTING_COVERAGE)).mappings().one()
+    return {
+        "listings_stale_48h": int(row["listings_stale_48h"] or 0),
+        "listings_never_priced": int(row["listings_never_priced"] or 0),
+        "listings_priced": int(row["listings_priced"] or 0),
+    }
+
+
 async def public_status(db: AsyncSession) -> dict[str, Any]:
     summary = (
         await db.execute(
@@ -713,22 +749,12 @@ async def public_status(db: AsyncSession) -> dict[str, Any]:
                     WHERE l.is_active
                       AND ph.price IS NOT NULL
                       AND ph.scraped_at >= now() - interval '24 hours'
-                  ) AS listings_with_price_24h,
-                  (
-                    SELECT count(*)
-                    FROM listings l
-                    WHERE l.is_active
-                      AND NOT EXISTS (
-                        SELECT 1 FROM price_history ph
-                        WHERE ph.listing_id = l.id
-                          AND ph.price IS NOT NULL
-                          AND ph.scraped_at >= now() - interval '48 hours'
-                      )
-                  ) AS listings_stale_48h
+                  ) AS listings_with_price_24h
                 """
             )
         )
     ).mappings().one()
+    coverage = await listing_coverage(db)
 
     collectors = (
         await db.execute(
@@ -747,5 +773,7 @@ async def public_status(db: AsyncSession) -> dict[str, Any]:
         )
     ).mappings().all()
     payload = dict(summary)
+    payload["listings_stale_48h"] = coverage["listings_stale_48h"]
+    payload["listings_never_priced"] = coverage["listings_never_priced"]
     payload["collectors"] = [dict(row) for row in collectors]
     return payload
