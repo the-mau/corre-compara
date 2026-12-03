@@ -1,76 +1,88 @@
--- Corre Compara: datos que no se pueden reconstruir y tubería para una compra futura.
--- Idempotente. Pégalo completo en el SQL Editor de Supabase (rol postgres),
--- después de 20261202_pilot.sql y antes de desplegar el backend que lee estas columnas.
--- No borra productos ni filas de precios. No guarda tarjetas ni credenciales de pago.
--- No crea tablas nuevas ni políticas RLS.
---
--- El archivo que iba adjunto a la tarea no llegó al entorno. Este SQL agrega
--- solo las columnas que el piloto tiene que persistir: envío, vendedor,
--- condición, origen, última revisión del listing, y en alertas la acción
--- (notify hoy; auto_buy reservado y sin ejecutar) más la fecha de vencimiento.
+-- Corre Compara: migración 2 "agent-ready".
+-- Aditiva e idempotente. No borra ni modifica filas existentes.
+-- Se puede correr ahora mismo en el SQL Editor de Supabase: el backend actual no se afecta
+-- (todas las columnas nuevas son nullable o tienen default).
+-- Objetivo: guardar hoy los datos que no se pueden reconstruir después (precio total, vendedor,
+-- condición, fuente, GTIN) y dejar listas las tuberías para alertas-como-mandato y compras.
 
-ALTER TABLE price_history ADD COLUMN IF NOT EXISTS shipping_cost numeric(12,2);
+-- 1) Identificador universal de producto (código de barras) ---------------------------------
+ALTER TABLE products ADD COLUMN IF NOT EXISTS gtin text;
+CREATE INDEX IF NOT EXISTS idx_products_gtin ON products (gtin) WHERE gtin IS NOT NULL;
+
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS gtin text;
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'MXN';
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS seller text;
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS condition text NOT NULL DEFAULT 'new';
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS last_checked_at timestamptz;
+CREATE INDEX IF NOT EXISTS idx_listings_gtin ON listings (gtin) WHERE gtin IS NOT NULL;
+
+-- 2) Observaciones de precio: precio total, vendedor, condición y fuente -------------------
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'MXN';
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS shipping_cost numeric(12, 2);
 ALTER TABLE price_history ADD COLUMN IF NOT EXISTS seller text;
-ALTER TABLE price_history ADD COLUMN IF NOT EXISTS condition text;
-ALTER TABLE price_history ADD COLUMN IF NOT EXISTS source text;
-
-UPDATE price_history SET condition = 'new' WHERE condition IS NULL;
-ALTER TABLE price_history ALTER COLUMN condition SET DEFAULT 'new';
-ALTER TABLE price_history ALTER COLUMN condition SET NOT NULL;
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS condition text NOT NULL DEFAULT 'new';
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'manual';
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'price_history_shipping_cost_check'
-  ) THEN
-    ALTER TABLE price_history
-      ADD CONSTRAINT price_history_shipping_cost_check
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'listings_condition_check') THEN
+    ALTER TABLE listings ADD CONSTRAINT listings_condition_check
+      CHECK (condition IN ('new', 'used', 'refurbished'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'price_history_condition_check') THEN
+    ALTER TABLE price_history ADD CONSTRAINT price_history_condition_check
+      CHECK (condition IN ('new', 'used', 'refurbished'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'price_history_source_check') THEN
+    ALTER TABLE price_history ADD CONSTRAINT price_history_source_check
+      CHECK (source IN ('manual', 'csv', 'cron', 'api', 'scrape', 'feed', 'user'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'price_history_shipping_check') THEN
+    ALTER TABLE price_history ADD CONSTRAINT price_history_shipping_check
       CHECK (shipping_cost IS NULL OR shipping_cost >= 0);
   END IF;
 END $$;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'price_history_source_check'
-  ) THEN
-    ALTER TABLE price_history
-      ADD CONSTRAINT price_history_source_check
-      CHECK (source IS NULL OR source IN ('csv', 'manual', 'cron'));
-  END IF;
-END $$;
-
-ALTER TABLE listings ADD COLUMN IF NOT EXISTS last_checked_at timestamptz;
-
-ALTER TABLE alerts ADD COLUMN IF NOT EXISTS action text;
-UPDATE alerts SET action = 'notify' WHERE action IS NULL;
-ALTER TABLE alerts ALTER COLUMN action SET DEFAULT 'notify';
-ALTER TABLE alerts ALTER COLUMN action SET NOT NULL;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'alerts_action_check'
-  ) THEN
-    ALTER TABLE alerts
-      ADD CONSTRAINT alerts_action_check
-      CHECK (action IN ('notify', 'auto_buy'));
-  END IF;
-END $$;
-
+-- 3) Alertas como mandato: hoy siempre 'notify'; la talla por fin queda guardada ----------
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS size text;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS action text NOT NULL DEFAULT 'notify';
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS authorized_at timestamptz;
 
-COMMENT ON COLUMN price_history.shipping_cost IS
-  'Costo de envío de esa observación, en la misma moneda que price. Nulo si no se conocía.';
-COMMENT ON COLUMN price_history.seller IS
-  'Vendedor de esa observación. No se puede reconstruir después.';
-COMMENT ON COLUMN price_history.condition IS
-  'Condición del artículo en esa observación. new si no se indicó otra.';
-COMMENT ON COLUMN price_history.source IS
-  'Quién escribió la observación: csv, manual o cron.';
-COMMENT ON COLUMN listings.last_checked_at IS
-  'Momento de la última observación de precio guardada para este listing.';
-COMMENT ON COLUMN alerts.action IS
-  'notify es lo único que el API público guarda. auto_buy queda reservado y hoy no se ejecuta. Nunca guardar tarjetas ni credenciales de pago.';
-COMMENT ON COLUMN alerts.expires_at IS
-  'Si ya pasó, el cron no evalúa ni envía la alerta.';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'alerts_action_check') THEN
+    ALTER TABLE alerts ADD CONSTRAINT alerts_action_check
+      CHECK (action IN ('notify', 'buy_prompt', 'auto_buy'));
+  END IF;
+  -- Nunca puede existir una acción de compra sin autorización explícita registrada.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'alerts_action_authorized_check') THEN
+    ALTER TABLE alerts ADD CONSTRAINT alerts_action_authorized_check
+      CHECK (action = 'notify' OR authorized_at IS NOT NULL);
+  END IF;
+END $$;
+
+-- 4) Intentos de compra / conversiones (vacía hoy; sirve para afiliados y luego para agentes) --
+CREATE TABLE IF NOT EXISTS purchase_attempts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  alert_id uuid REFERENCES alerts(id) ON DELETE SET NULL,
+  listing_id uuid REFERENCES listings(id) ON DELETE SET NULL,
+  product_id uuid REFERENCES products(id) ON DELETE SET NULL,
+  price numeric(12, 2),
+  currency text NOT NULL DEFAULT 'MXN',
+  status text NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'redirected', 'confirmed', 'failed', 'cancelled')),
+  channel text NOT NULL DEFAULT 'affiliate_link'
+    CHECK (channel IN ('affiliate_link', 'cart_link', 'agent_protocol', 'manual')),
+  external_order_id text,
+  idempotency_key text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS purchase_attempts_idempotency_key
+  ON purchase_attempts (idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_purchase_attempts_alert ON purchase_attempts (alert_id);
+CREATE INDEX IF NOT EXISTS idx_purchase_attempts_created ON purchase_attempts (created_at DESC);
+
+ALTER TABLE purchase_attempts ENABLE ROW LEVEL SECURITY;
