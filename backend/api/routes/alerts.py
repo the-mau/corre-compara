@@ -1,14 +1,18 @@
+import re
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_current_user
 from db.connection import get_db
+from services.mailer import confirmation_html, send_email
+from services.rate_limit import alerts_by_ip
 
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
@@ -18,6 +22,156 @@ class AlertCreateBody(BaseModel):
     product_id: UUID
     target_price: Decimal
     size: str | None = None
+
+
+class PublicAlertBody(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    product_id: UUID | None = None
+    listing_id: UUID | None = None
+    size: str | None = Field(default=None, max_length=32)
+    target_price: Decimal = Field(gt=0, le=Decimal("10000000"))
+
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:64] or "unknown"
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+@router.post("/public", status_code=status.HTTP_201_CREATED)
+async def create_public_alert(
+    body: PublicAlertBody,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    email = body.email.strip().lower()
+    if not _EMAIL.match(email):
+        raise HTTPException(status_code=422, detail="Escribe un correo válido")
+    if not alerts_by_ip.allow(_client_ip(request)):
+        raise HTTPException(
+            status_code=429,
+            detail="Demasiadas alertas desde esta red. Intenta de nuevo en una hora.",
+        )
+
+    product_id = body.product_id
+    size = body.size.strip() if body.size else None
+    if body.listing_id:
+        listing = (
+            await db.execute(
+                text("SELECT id, product_id, size FROM listings WHERE id = :id"),
+                {"id": str(body.listing_id)},
+            )
+        ).mappings().first()
+        if not listing:
+            raise HTTPException(status_code=404, detail="No encontramos ese producto")
+        if product_id and str(product_id) != str(listing["product_id"]):
+            raise HTTPException(status_code=400, detail="El listing no corresponde al producto")
+        product_id = listing["product_id"]
+        if size is None:
+            size = listing["size"]
+    if product_id is None:
+        raise HTTPException(status_code=422, detail="Indica el producto o el listing")
+
+    product = (
+        await db.execute(
+            text("SELECT id, name FROM products WHERE id = :id"),
+            {"id": str(product_id)},
+        )
+    ).mappings().first()
+    if not product:
+        raise HTTPException(status_code=404, detail="No encontramos ese producto")
+
+    active_count = (
+        await db.execute(
+            text(
+                """
+                SELECT count(*) FROM alerts
+                WHERE lower(email) = :email AND status = 'active'
+                """
+            ),
+            {"email": email},
+        )
+    ).scalar_one()
+    if int(active_count) >= 20:
+        raise HTTPException(status_code=400, detail="Este correo ya tiene 20 alertas activas")
+
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO alerts (email, product_id, target_price, size, active, status)
+                VALUES (:email, :product_id, :target_price, :size, true, 'active')
+                RETURNING id, email, product_id, target_price, size, status, unsubscribe_token, created_at
+                """
+            ),
+            {
+                "email": email,
+                "product_id": str(product_id),
+                "target_price": str(body.target_price),
+                "size": size,
+            },
+        )
+    ).mappings().first()
+    await db.commit()
+    if not row:
+        raise HTTPException(status_code=500, detail="No se pudo crear la alerta")
+
+    email_sent = await send_email(
+        to=email,
+        subject=f"Alerta lista: {product['name']}",
+        html_body=confirmation_html(
+            product_name=product["name"],
+            target_price=body.target_price,
+            token=str(row["unsubscribe_token"]),
+        ),
+    )
+    payload = dict(row)
+    payload["email_sent"] = email_sent
+    return payload
+
+
+@router.get("/unsubscribe/{token}")
+async def unsubscribe(
+    token: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE alerts
+                SET status = 'unsubscribed', active = false
+                WHERE unsubscribe_token = :token
+                RETURNING id
+                """
+            ),
+            {"token": str(token)},
+        )
+    ).first()
+    await db.commit()
+    if not row:
+        raise HTTPException(status_code=404, detail="No encontramos esa alerta")
+
+    if "application/json" in request.headers.get("accept", ""):
+        return {"status": "unsubscribed"}
+    return HTMLResponse(
+        """
+        <!doctype html>
+        <meta charset="utf-8">
+        <title>Alerta cancelada</title>
+        <body style="font-family: sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem;">
+          <h1>Listo, cancelamos la alerta</h1>
+          <p>No te vamos a escribir por esta alerta.</p>
+        </body>
+        """
+    )
 
 
 @router.get("")
