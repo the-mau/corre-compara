@@ -38,6 +38,22 @@ CREATE TABLE IF NOT EXISTS ingest_runs (
   PRIMARY KEY (collector, run_id)
 );
 
+-- price_history.id en producción es uuid y es la llave primaria.
+-- price_history_id queda uuid para poder referenciar esa columna.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'price_history'
+      AND column_name = 'id'
+      AND udt_name = 'uuid'
+  ) THEN
+    RAISE EXCEPTION 'price_history.id tiene que ser uuid';
+  END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS ingest_observations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   run_id text NOT NULL,
@@ -46,9 +62,24 @@ CREATE TABLE IF NOT EXISTS ingest_observations (
   status text NOT NULL CHECK (status IN ('accepted', 'quarantined', 'out_of_stock')),
   quarantine_id uuid REFERENCES price_quarantine(id) ON DELETE SET NULL,
   price_history_id uuid REFERENCES price_history(id) ON DELETE SET NULL,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (run_id, listing_id)
+  created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- La pareja es por recolector: dos recolectores pueden usar el mismo run_id.
+ALTER TABLE ingest_observations
+  DROP CONSTRAINT IF EXISTS ingest_observations_run_id_listing_id_key;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'ingest_observations_collector_run_id_listing_id_key'
+  ) THEN
+    ALTER TABLE ingest_observations
+      ADD CONSTRAINT ingest_observations_collector_run_id_listing_id_key
+      UNIQUE (collector, run_id, listing_id);
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS ingest_watch_notices (
   condition text PRIMARY KEY
