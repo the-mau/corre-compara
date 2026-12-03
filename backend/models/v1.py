@@ -21,7 +21,6 @@ class ProductV1(BaseModel):
 
 class ProductDetailV1(ProductV1):
     sizes: list[str] = Field(default_factory=list, description="Tallas con listing activo.")
-    amazon_url: str | None = None
 
 
 class PriceOfferV1(BaseModel):

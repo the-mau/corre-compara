@@ -9,7 +9,6 @@ export interface Product {
   subcategory?: string | null;
   image_url?: string | null;
   asin?: string | null;
-  amazon_url?: string | null;
   sizes?: string[];
   created_at?: string;
 }

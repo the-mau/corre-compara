@@ -34,7 +34,7 @@ async def _require_product(db: AsyncSession, product_id: UUID) -> dict[str, Any]
         await db.execute(
             text(
                 """
-                SELECT id, name, brand, model_code, category, subcategory, image_url, asin, amazon_url
+                SELECT id, name, brand, model_code, category, subcategory, image_url, asin
                 FROM products
                 WHERE id = :id
                 """
