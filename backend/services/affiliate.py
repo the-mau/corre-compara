@@ -26,9 +26,9 @@ def apply_amazon_tag(url: str, *, enabled: bool, tag: str) -> str:
 
 
 def build_destination(*, store: str, url: str, affiliate_url: str | None) -> str:
-    target = (affiliate_url or "").strip() or (url or "").strip()
-    if not target:
-        return ""
-    if not is_amazon_store(store):
-        return target
-    return apply_amazon_tag(target, enabled=affiliate_enabled(), tag=amazon_tag())
+    from stores import get_adapter
+
+    return get_adapter(store).build_link(
+        {"store": store, "url": url, "affiliate_url": affiliate_url},
+        affiliate=True,
+    )

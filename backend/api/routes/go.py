@@ -6,8 +6,8 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.connection import get_db
-from services.affiliate import build_destination
 from services.pricing import insert_click, listing_for_redirect
+from stores import get_adapter
 
 logger = logging.getLogger(__name__)
 
@@ -25,11 +25,7 @@ async def go_to_store(
     if not listing:
         raise HTTPException(status_code=404, detail="Listing not found")
 
-    destination = build_destination(
-        store=listing["store"],
-        url=listing["url"] or "",
-        affiliate_url=listing["affiliate_url"],
-    )
+    destination = get_adapter(listing["store"]).build_link(listing, affiliate=True)
     if not destination:
         raise HTTPException(status_code=404, detail="Listing not found")
 
