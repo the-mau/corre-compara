@@ -23,3 +23,4 @@ class SlidingWindow:
 
 alerts_by_ip = SlidingWindow(limit=10, window_seconds=60 * 60)
 requests_by_ip = SlidingWindow(limit=10, window_seconds=60 * 60)
+v1_by_ip = SlidingWindow(limit=60, window_seconds=60)

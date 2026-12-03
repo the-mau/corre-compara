@@ -10,6 +10,7 @@ from api.routes.products import router as products_router
 from api.routes.prices import router as prices_router
 from api.routes.requests import router as requests_router
 from api.routes.users import router as users_router
+from api.routes.v1 import router as v1_router
 
 
 def _parse_origins(value: str) -> list[str]:
@@ -19,7 +20,20 @@ def _parse_origins(value: str) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
 
-app = FastAPI(title="Corre Compara API", version="0.1.0")
+app = FastAPI(
+    title="Corre Compara API",
+    version="0.1.0",
+    openapi_tags=[
+        {
+            "name": "v1",
+            "description": (
+                "Lectura pública y estable para agentes. "
+                "No incluye administración, alertas ni clics. "
+                "Máximo 60 solicitudes por minuto por IP."
+            ),
+        }
+    ],
+)
 
 origins = _parse_origins(os.getenv("CORS_ORIGINS", "http://localhost:3000"))
 production_domain = os.getenv("PRODUCTION_DOMAIN")
@@ -36,6 +50,7 @@ app.add_middleware(
 )
 
 app.include_router(products_router)
+app.include_router(v1_router)
 app.include_router(prices_router)
 app.include_router(alerts_router)
 app.include_router(users_router)
