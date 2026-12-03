@@ -16,6 +16,8 @@ class Alert(BaseModel):
     active: bool = True
     status: str = "active"
     action: str = "notify"
+    confirm_token: Optional[UUID] = None
+    confirmed_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
     triggered_at: Optional[datetime] = None
     created_at: datetime

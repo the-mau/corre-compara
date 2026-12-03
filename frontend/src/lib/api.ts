@@ -79,7 +79,7 @@ export async function createPublicAlert(
   email: string,
   targetPrice: number,
   size?: string,
-): Promise<{ email_sent: boolean }> {
+): Promise<{ email_sent: boolean; status?: string }> {
   const res = await fetch(`${baseUrl}/alerts/public`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -91,7 +91,7 @@ export async function createPublicAlert(
     }),
   });
   if (!res.ok) throw new Error(await readError(res));
-  return (await res.json()) as { email_sent: boolean };
+  return (await res.json()) as { email_sent: boolean; status?: string };
 }
 
 export async function createProductRequest(email: string, texto: string): Promise<void> {

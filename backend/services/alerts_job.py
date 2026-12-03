@@ -12,8 +12,26 @@ logger = logging.getLogger(__name__)
 
 
 async def evaluate_alerts(db: AsyncSession) -> dict[str, Any]:
-    """Marca y avisa cada alerta activa como máximo una vez."""
+    """Marca y avisa cada alerta activa como máximo una vez.
+
+    Las pending no se evalúan. Las que llevan más de 48 horas pendientes pasan a expired.
+    """
     await db.execute(text("SELECT 1"))
+    expired_rows = (
+        await db.execute(
+            text(
+                """
+                UPDATE alerts
+                SET status = 'expired', active = false
+                WHERE status = 'pending'
+                  AND created_at < now() - interval '48 hours'
+                RETURNING id
+                """
+            )
+        )
+    ).all()
+    await db.commit()
+
     sql = text(
         """
         SELECT
@@ -104,5 +122,6 @@ async def evaluate_alerts(db: AsyncSession) -> dict[str, Any]:
         "db": "ok",
         "evaluated": len(alerts),
         "triggered": triggered,
+        "expired": len(expired_rows),
         "errors": errors,
     }

@@ -110,9 +110,11 @@ export default function ProductDetailPage() {
       );
       setModalOpen(false);
       setSuccess(
-        created.email_sent
-          ? `Listo. Guardamos tu alerta y te enviamos un correo de confirmación a ${trimmedEmail}.`
-          : `Guardamos tu alerta para ${trimmedEmail}, pero el correo de confirmación no salió. Si no llega, avísanos.`,
+        !created.email_sent
+          ? `Guardamos tu alerta para ${trimmedEmail}, pero el correo no salió. Si no llega, avísanos.`
+          : created.status === "pending"
+            ? `Te enviamos un correo a ${trimmedEmail}. Ábrelo y presiona Confirmar para activar la alerta.`
+            : `Tu alerta ya está activa. Te avisamos en ${trimmedEmail} cuando baje el precio.`,
       );
     } catch (e) {
       setFormError(e instanceof Error ? e.message : "No se pudo crear la alerta");

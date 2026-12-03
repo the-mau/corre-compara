@@ -27,6 +27,11 @@ def unsubscribe_link(token: str) -> str:
     return f"{site}/alerts/unsubscribe/{token}"
 
 
+def confirm_link(token: str) -> str:
+    site = _site_base() or api_base()
+    return f"{site}/alerts/confirm/{token}"
+
+
 def go_link(listing_id: str) -> str:
     base = api_base()
     path = f"/go/{listing_id}"
@@ -71,6 +76,18 @@ async def send_email(*, to: str, subject: str, html_body: str) -> bool:
         logger.error("Resend respondió %s: %s", response.status_code, response.text[:400])
         return False
     return True
+
+
+def confirm_request_html(*, product_name: str, target_price: Decimal, token: str) -> str:
+    name = html.escape(product_name)
+    price = html.escape(_format_mxn(target_price))
+    link = html.escape(confirm_link(token), quote=True)
+    return f"""
+    <p>Para avisarte cuando <strong>{name}</strong> llegue a {price} o menos, confirma la alerta.</p>
+    <p><a href="{link}">Abrir la página de confirmación</a></p>
+    <p>La alerta no se activa al abrir el enlace. En la página hay que presionar el botón.</p>
+    <p>Corre Compara</p>
+    """
 
 
 def confirmation_html(*, product_name: str, target_price: Decimal, token: str) -> str:

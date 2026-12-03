@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import get_current_user
 from db.connection import get_db
-from services.mailer import confirmation_html, send_email
+from services.mailer import confirmation_html, confirm_request_html, send_email
 from services.rate_limit import alert_emails, alerts_by_ip, client_ip_from
 
 
@@ -106,13 +106,27 @@ async def create_public_alert(
             detail="Ya enviamos varios correos a esta dirección. Intenta más tarde.",
         )
 
+    already_confirmed = (
+        await db.execute(
+            text("SELECT 1 FROM confirmed_emails WHERE email = :email"),
+            {"email": email},
+        )
+    ).first()
+    alert_status = "active" if already_confirmed else "pending"
     row = (
         await db.execute(
             text(
                 """
-                INSERT INTO alerts (email, product_id, target_price, size, active, status, action)
-                VALUES (:email, :product_id, :target_price, :size, true, 'active', 'notify')
-                RETURNING id, email, product_id, target_price, size, status, action, unsubscribe_token, created_at
+                INSERT INTO alerts (
+                  email, product_id, target_price, size, active, status, action, confirmed_at
+                )
+                VALUES (
+                  :email, :product_id, :target_price, :size, :active, :status, 'notify',
+                  CASE WHEN :status = 'active' THEN now() ELSE NULL END
+                )
+                RETURNING
+                  id, email, product_id, target_price, size, status, action,
+                  confirm_token, unsubscribe_token, confirmed_at, created_at
                 """
             ),
             {
@@ -120,6 +134,8 @@ async def create_public_alert(
                 "product_id": str(product_id),
                 "target_price": str(body.target_price),
                 "size": size,
+                "active": alert_status == "active",
+                "status": alert_status,
             },
         )
     ).mappings().first()
@@ -127,18 +143,116 @@ async def create_public_alert(
     if not row:
         raise HTTPException(status_code=500, detail="No se pudo crear la alerta")
 
-    email_sent = await send_email(
-        to=email,
-        subject=f"Alerta lista: {product['name']}",
-        html_body=confirmation_html(
-            product_name=product["name"],
-            target_price=body.target_price,
-            token=str(row["unsubscribe_token"]),
-        ),
-    )
+    if row["status"] == "pending":
+        email_sent = await send_email(
+            to=email,
+            subject=f"Confirma tu alerta: {product['name']}",
+            html_body=confirm_request_html(
+                product_name=product["name"],
+                target_price=body.target_price,
+                token=str(row["confirm_token"]),
+            ),
+        )
+    else:
+        email_sent = await send_email(
+            to=email,
+            subject=f"Alerta lista: {product['name']}",
+            html_body=confirmation_html(
+                product_name=product["name"],
+                target_price=body.target_price,
+                token=str(row["unsubscribe_token"]),
+            ),
+        )
     payload = dict(row)
+    payload.pop("confirm_token", None)
     payload["email_sent"] = email_sent
     return payload
+
+
+@router.post("/confirm/{token}")
+async def confirm_public_alert(
+    token: UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Activa una alerta pending. Un GET a esta ruta no existe: no confirma."""
+    row = (
+        await db.execute(
+            text(
+                """
+                UPDATE alerts
+                SET status = 'active', active = true, confirmed_at = now()
+                WHERE confirm_token = :token
+                  AND status = 'pending'
+                  AND created_at >= now() - interval '48 hours'
+                RETURNING id, email, product_id, target_price, unsubscribe_token
+                """
+            ),
+            {"token": str(token)},
+        )
+    ).mappings().first()
+    if row:
+        await db.execute(
+            text(
+                """
+                INSERT INTO confirmed_emails (email)
+                VALUES (:email)
+                ON CONFLICT (email) DO NOTHING
+                """
+            ),
+            {"email": row["email"]},
+        )
+        product = (
+            await db.execute(
+                text("SELECT name FROM products WHERE id = :id"),
+                {"id": str(row["product_id"])},
+            )
+        ).mappings().first()
+        await db.commit()
+        product_name = product["name"] if product else "tu producto"
+        email_sent = await send_email(
+            to=row["email"],
+            subject=f"Alerta lista: {product_name}",
+            html_body=confirmation_html(
+                product_name=product_name,
+                target_price=Decimal(row["target_price"]),
+                token=str(row["unsubscribe_token"]),
+            ),
+        )
+        return {"status": "active", "email_sent": email_sent}
+
+    existing = (
+        await db.execute(
+            text("SELECT status FROM alerts WHERE confirm_token = :token"),
+            {"token": str(token)},
+        )
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="No encontramos esa alerta")
+    if existing["status"] == "active":
+        return {"status": "active", "email_sent": False}
+    if existing["status"] == "pending":
+        await db.execute(
+            text(
+                """
+                UPDATE alerts
+                SET status = 'expired', active = false
+                WHERE confirm_token = :token
+                  AND status = 'pending'
+                """
+            ),
+            {"token": str(token)},
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=410,
+            detail="El enlace venció. Crea la alerta de nuevo.",
+        )
+    if existing["status"] == "expired":
+        raise HTTPException(
+            status_code=410,
+            detail="El enlace venció. Crea la alerta de nuevo.",
+        )
+    raise HTTPException(status_code=404, detail="No encontramos esa alerta")
 
 
 @router.get("/unsubscribe/{token}")
