@@ -7,6 +7,7 @@ import os
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.ingest import listing_coverage
 from services.mailer import send_email
 
 logger = logging.getLogger(__name__)
@@ -15,8 +16,17 @@ _REASONS = {
     "no_ingest_36h": "No hubo ingesta de precios en las últimas 36 horas.",
     "quarantine_aged_24h": "Hay precios en cuarentena desde hace más de 24 horas.",
     "run_failure_30pct": "Más del 30% de la última corrida quedó en cuarentena o fue rechazado.",
-    "listings_stale_30pct": "Más del 30% de los listings activos llevan 48 horas sin un precio nuevo.",
+    "listings_stale_30pct": (
+        "Más del 30% de los listings que ya tuvieron precio llevan más de 48 horas sin una observación nueva."
+    ),
 }
+
+
+def listings_stale_alert(stale: int, priced: int) -> bool:
+    """El 30% se calcula sobre quienes ya tienen historial. Cero precios no es una falla."""
+    if priced <= 0:
+        return False
+    return stale / priced > 0.30
 
 
 async def _problems(db: AsyncSession) -> list[str]:
@@ -69,29 +79,8 @@ async def _problems(db: AsyncSession) -> list[str]:
         if total > 0 and failed / total > 0.30:
             found.append("run_failure_30pct")
 
-    counts = (
-        await db.execute(
-            text(
-                """
-                SELECT
-                  count(*) FILTER (WHERE is_active) AS total,
-                  count(*) FILTER (
-                    WHERE is_active
-                      AND NOT EXISTS (
-                        SELECT 1 FROM price_history ph
-                        WHERE ph.listing_id = listings.id
-                          AND ph.price IS NOT NULL
-                          AND ph.scraped_at >= now() - interval '48 hours'
-                      )
-                  ) AS stale
-                FROM listings
-                """
-            )
-        )
-    ).mappings().one()
-    total_listings = int(counts["total"] or 0)
-    stale = int(counts["stale"] or 0)
-    if total_listings > 0 and stale / total_listings > 0.30:
+    coverage = await listing_coverage(db)
+    if listings_stale_alert(coverage["listings_stale_48h"], coverage["listings_priced"]):
         found.append("listings_stale_30pct")
     return found
 
