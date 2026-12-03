@@ -1,6 +1,7 @@
 import type { Alert, PriceHistory, Product } from "./types";
 
-const baseUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export const apiBase = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const baseUrl = apiBase;
 
 function getAuthToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -11,6 +12,17 @@ function getAuthToken(): string | null {
     window.localStorage.getItem("token") ||
     null
   );
+}
+
+async function readError(res: Response): Promise<string> {
+  const msg = await res.text().catch(() => "");
+  try {
+    const data = JSON.parse(msg) as { detail?: unknown };
+    if (typeof data.detail === "string") return data.detail;
+  } catch {
+    // el cuerpo no era JSON
+  }
+  return msg || `Error ${res.status}`;
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -24,8 +36,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
   const res = await fetch(`${baseUrl}${path}`, { ...init, headers });
   if (!res.ok) {
-    const msg = await res.text().catch(() => "");
-    throw new Error(`API error ${res.status}: ${msg || res.statusText}`);
+    throw new Error(await readError(res));
   }
   return (await res.json()) as T;
 }
@@ -61,6 +72,35 @@ export async function triggerScrape(productId: string): Promise<{ results: numbe
 
 export async function getProductHistory(id: string, days: number): Promise<PriceHistory[]> {
   return apiFetch<PriceHistory[]>(`/products/${id}/history?days=${days}`);
+}
+
+export async function createPublicAlert(
+  productId: string,
+  email: string,
+  targetPrice: number,
+  size?: string,
+): Promise<{ email_sent: boolean; status?: string }> {
+  const res = await fetch(`${baseUrl}/alerts/public`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      product_id: productId,
+      email,
+      target_price: targetPrice,
+      size: size || undefined,
+    }),
+  });
+  if (!res.ok) throw new Error(await readError(res));
+  return (await res.json()) as { email_sent: boolean; status?: string };
+}
+
+export async function createProductRequest(email: string, texto: string): Promise<void> {
+  const res = await fetch(`${baseUrl}/product-requests`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, texto }),
+  });
+  if (!res.ok) throw new Error(await readError(res));
 }
 
 export async function createAlert(

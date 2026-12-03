@@ -6,7 +6,11 @@ export interface Product {
   brand: string;
   model_code: string;
   category: string;
+  subcategory?: string | null;
   image_url?: string | null;
+  asin?: string | null;
+  amazon_url?: string | null;
+  sizes?: string[];
   created_at?: string;
 }
 
@@ -22,14 +26,18 @@ export interface Store {
 export interface PriceHistory {
   id?: UUID | string;
   product_id: UUID;
+  listing_id?: UUID | null;
   store_id?: UUID | null;
+  store?: string | null;
   store_name?: string | null;
-  price: number | string;
+  price: number | string | null;
   currency?: string;
   url?: string | null;
   in_stock?: boolean;
+  size?: string | null;
   size_available?: string[];
-  scraped_at: string;
+  historical_min?: number | string | null;
+  scraped_at?: string | null;
 }
 
 export interface PriceComparison {

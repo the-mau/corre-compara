@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.connection import get_db
 from scrapers.liverpool import LiverpoolScraper
 from scrapers.mercadolibre import MercadoLibreScraper
+from services.pricing import latest_prices
 
 
 router = APIRouter(tags=["prices"])
@@ -88,32 +89,7 @@ async def get_latest_prices(
     product_id: UUID,
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    """
-    Último precio por tienda para un producto (similar a /products/{id}/prices).
-    """
-    sql = text(
-        """
-        SELECT DISTINCT ON (p.store_id)
-          p.id,
-          p.product_id,
-          p.store_id,
-          s.name AS store_name,
-          s.domain,
-          s.affiliate_tag,
-          p.price,
-          p.currency,
-          p.url,
-          p.in_stock,
-          p.size_available,
-          p.scraped_at
-        FROM price_history p
-        JOIN stores s ON s.id = p.store_id
-        WHERE p.product_id = :id
-        ORDER BY p.store_id, p.scraped_at DESC
-        """
-    )
-
-    rows = (await db.execute(sql, {"id": str(product_id)})).mappings().all()
-    return [dict(r) for r in rows]
+    """Último precio por listing (la misma lectura que /products/{id}/prices)."""
+    return await latest_prices(db, product_id)
 
 
