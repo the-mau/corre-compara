@@ -295,6 +295,7 @@ async def insert_price_batch(
     items: list[dict[str, Any]],
     *,
     source: str = "manual",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Inserta observaciones. `source` es el origen cuando la fila no trae uno.
 
@@ -303,6 +304,7 @@ async def insert_price_batch(
     """
     inserted = 0
     ids: list[str] = []
+    planned: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     insert_sql = text(
         """
@@ -365,6 +367,25 @@ async def insert_price_batch(
                     }
                 )
                 continue
+            planned_row = {
+                "row": index,
+                "listing_id": str(listing["id"]),
+                "product_id": str(listing["product_id"]),
+                "store": store,
+                "external_id": external_id,
+                "size": size,
+                "price": str(price),
+                "in_stock": in_stock,
+                "currency": currency,
+                "shipping_cost": None if shipping_cost is None else str(shipping_cost),
+                "seller": seller,
+                "condition": condition,
+                "source": row_source,
+            }
+            if dry_run:
+                planned.append(planned_row)
+                inserted += 1
+                continue
             async with db.begin_nested():
                 new_id = (
                     await db.execute(
@@ -388,7 +409,7 @@ async def insert_price_batch(
             logger.exception("No se pudo insertar el precio de la fila %s", index)
             errors.append({"row": index, "error": "no se pudo guardar el precio"})
 
-    return {"inserted": inserted, "ids": ids, "errors": errors}
+    return {"inserted": inserted, "ids": ids, "errors": errors, "planned": planned, "dry_run": dry_run}
 
 
 async def upsert_listings(db: AsyncSession, items: list[dict[str, Any]]) -> dict[str, Any]:
