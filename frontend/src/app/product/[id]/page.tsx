@@ -3,21 +3,10 @@
 import { useParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
-import { createAlert, getLatestPrices, getProduct, getProductHistory, triggerScrape } from "@/lib/api";
+import { createPublicAlert, getLatestPrices, getProduct, getProductHistory, triggerScrape } from "@/lib/api";
 import type { PriceHistory, Product } from "@/lib/types";
 import PriceChart from "@/components/PriceChart";
 import PriceTable from "@/components/PriceTable";
-
-type ModalMode = "create" | "auth";
-
-function getStoredToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return (
-    window.localStorage.getItem("sb-access-token") ||
-    window.localStorage.getItem("access_token") ||
-    window.localStorage.getItem("token")
-  );
-}
 
 export default function ProductDetailPage() {
   const params = useParams<{ id: string }>();
@@ -31,17 +20,13 @@ export default function ProductDetailPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [modalMode, setModalMode] = useState<ModalMode>("create");
 
+  const [email, setEmail] = useState("");
   const [targetPrice, setTargetPrice] = useState<string>("");
   const [size, setSize] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
-
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-
-  useEffect(() => {
-    setIsAuthenticated(!!getStoredToken());
-  }, []);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,6 +56,20 @@ export default function ProductDetailPage() {
     };
   }, [productId]);
 
+  const sizes = product?.sizes?.filter(Boolean) ?? [];
+
+  const historicalMin = useMemo(() => {
+    const vals = prices
+      .map((p) => p?.historical_min)
+      .map((v) => {
+        const n = typeof v === "number" ? v : Number(String(v));
+        return Number.isFinite(n) ? n : null;
+      })
+      .filter((v): v is number => v !== null);
+    if (!vals.length) return null;
+    return Math.min(...vals);
+  }, [prices]);
+
   const currentMinPrice = useMemo(() => {
     const vals = prices
       .map((p) => p?.price)
@@ -84,29 +83,39 @@ export default function ProductDetailPage() {
   }, [prices]);
 
   function openCreateModal() {
-    if (!isAuthenticated) {
-      setModalMode("auth");
-      setModalOpen(true);
-      return;
-    }
-    setModalMode("create");
+    setFormError(null);
     setModalOpen(true);
   }
 
   async function onSubmit() {
     if (!product) return;
     const parsed = Number(targetPrice);
+    const trimmedEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setFormError("Escribe un correo válido.");
+      return;
+    }
     if (!Number.isFinite(parsed) || parsed <= 0) {
-      alert("Ingresa un precio objetivo válido.");
+      setFormError("Ingresa un precio objetivo válido.");
       return;
     }
     setSubmitting(true);
+    setFormError(null);
     try {
-      await createAlert(product.id, parsed, size.trim() ? size.trim() : undefined);
+      const created = await createPublicAlert(
+        product.id,
+        trimmedEmail,
+        parsed,
+        size.trim() ? size.trim() : undefined,
+      );
       setModalOpen(false);
-      alert("Alerta creada.");
+      setSuccess(
+        created.email_sent
+          ? `Listo. Guardamos tu alerta y te enviamos un correo de confirmación a ${trimmedEmail}.`
+          : `Guardamos tu alerta para ${trimmedEmail}, pero el correo de confirmación no salió. Si no llega, avísanos.`,
+      );
     } catch (e) {
-      alert(e instanceof Error ? e.message : "No se pudo crear la alerta");
+      setFormError(e instanceof Error ? e.message : "No se pudo crear la alerta");
     } finally {
       setSubmitting(false);
     }
@@ -145,6 +154,12 @@ export default function ProductDetailPage() {
                     </span>
                   </div>
                 )}
+                {historicalMin !== null && (
+                  <div className="mt-1 text-sm text-white/60">
+                    Mínimo histórico:{" "}
+                    {new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" }).format(historicalMin)}
+                  </div>
+                )}
               </div>
 
               <div className="h-20 w-20 shrink-0 overflow-hidden rounded-2xl bg-white/10">
@@ -177,6 +192,12 @@ export default function ProductDetailPage() {
               </div>
             </div>
 
+            {success && (
+              <div className="mt-4 rounded-xl border border-green-500/30 bg-green-500/10 p-4 text-sm text-green-100">
+                {success}
+              </div>
+            )}
+
             <div className="mt-4">
               <PriceTable prices={prices} />
             </div>
@@ -194,74 +215,67 @@ export default function ProductDetailPage() {
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-2xl border border-white/10 bg-gray-900 p-6">
-            {modalMode === "auth" ? (
-              <>
-                <div className="text-lg font-semibold">Inicia sesión</div>
-                <p className="mt-2 text-white/70">
-                  Para crear alertas necesitas una cuenta premium (JWT de Supabase).
-                </p>
-                <div className="mt-4 flex gap-3">
-                  <a
-                    href="/login"
-                    className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-center text-sm hover:bg-white/10"
-                  >
-                    Login
-                  </a>
-                  <button
-                    className="rounded-xl bg-white/10 px-4 py-2 text-sm hover:bg-white/20"
-                    onClick={() => setModalOpen(false)}
-                    type="button"
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="text-lg font-semibold">Crear alerta</div>
-                <p className="mt-2 text-white/70">Te avisaremos cuando el precio baje a tu objetivo.</p>
+            <div className="text-lg font-semibold">Crear alerta</div>
+            <p className="mt-2 text-white/70">Te avisamos por correo cuando el precio llegue a tu objetivo. No necesitas cuenta.</p>
 
-                <div className="mt-4 space-y-3">
-                  <label className="block text-sm text-white/70">
-                    Precio objetivo (MXN)
-                    <input
-                      className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-black"
-                      value={targetPrice}
-                      onChange={(e) => setTargetPrice(e.target.value)}
-                      placeholder="Ej. 999"
-                      inputMode="decimal"
-                    />
-                  </label>
-                  <label className="block text-sm text-white/70">
-                    Talla (opcional)
-                    <input
-                      className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-black"
-                      value={size}
-                      onChange={(e) => setSize(e.target.value)}
-                      placeholder="Ej. 27"
-                    />
-                  </label>
-                </div>
+            <div className="mt-4 space-y-3">
+              <label className="block text-sm text-white/70">
+                Correo
+                <input
+                  type="email"
+                  className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-white outline-none"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="tu@correo.com"
+                />
+              </label>
+              <label className="block text-sm text-white/70">
+                Precio objetivo (MXN)
+                <input
+                  className="mt-1 w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-white outline-none"
+                  value={targetPrice}
+                  onChange={(e) => setTargetPrice(e.target.value)}
+                  placeholder="Ej. 999"
+                  inputMode="decimal"
+                />
+              </label>
+              {sizes.length > 0 && (
+                <label className="block text-sm text-white/70">
+                  Talla
+                  <select
+                    className="mt-1 w-full rounded-xl border border-white/10 bg-gray-900 px-3 py-2 text-white outline-none"
+                    value={size}
+                    onChange={(e) => setSize(e.target.value)}
+                  >
+                    <option value="">Cualquiera</option>
+                    {sizes.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {formError && <p className="text-sm text-red-200">{formError}</p>}
+            </div>
 
-                <div className="mt-5 flex gap-3">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={onSubmit}
-                    className="flex-1 rounded-xl bg-green-500 px-4 py-2 text-sm font-medium text-black hover:bg-green-400 disabled:opacity-60"
-                  >
-                    {submitting ? "Creando..." : "Crear alerta"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="rounded-xl bg-white/10 px-4 py-2 text-sm hover:bg-white/20"
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              </>
-            )}
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={onSubmit}
+                className="flex-1 rounded-xl bg-green-500 px-4 py-2 text-sm font-medium text-black hover:bg-green-400 disabled:opacity-60"
+              >
+                {submitting ? "Creando..." : "Crear alerta"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="rounded-xl bg-white/10 px-4 py-2 text-sm hover:bg-white/20"
+              >
+                Cancelar
+              </button>
+            </div>
           </div>
         </div>
       )}

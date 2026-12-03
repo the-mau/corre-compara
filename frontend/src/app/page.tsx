@@ -7,32 +7,6 @@ import type { Product } from "@/lib/types";
 import { getProducts } from "@/lib/api";
 
 const popularBrands = ["Nike", "Adidas", "ASICS", "New Balance"];
-const mockProducts: Product[] = [
-  {
-    id: "mock-nike-pegasus-41",
-    name: "Nike Pegasus 41",
-    brand: "Nike",
-    category: "road",
-    image_url: null,
-    model_code: "nike-pegasus-41",
-  },
-  {
-    id: "mock-adidas-supernova-rise",
-    name: "Adidas Supernova Rise",
-    brand: "Adidas",
-    category: "road",
-    image_url: null,
-    model_code: "adidas-supernova-rise",
-  },
-  {
-    id: "mock-asics-gel-nimbus-26",
-    name: "ASICS Gel-Nimbus 26",
-    brand: "ASICS",
-    category: "road",
-    image_url: null,
-    model_code: "asics-gel-nimbus-26",
-  },
-];
 
 export default function HomePage() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -49,9 +23,8 @@ export default function HomePage() {
         if (!cancelled) setProducts(res);
       } catch (e) {
         if (!cancelled) {
-          // Fallback temporal para deploy (ej. Vercel) cuando API aún no está disponible.
-          setProducts(mockProducts);
-          setError("Usando datos de ejemplo temporalmente.");
+          setProducts([]);
+          setError(e instanceof Error ? e.message : "No pudimos cargar el catálogo.");
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -89,7 +62,9 @@ export default function HomePage() {
         <h2 className="mb-4 text-xl font-semibold">Populares</h2>
         {loading && <div className="text-white/70">Cargando productos…</div>}
         {error && !loading && (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-100">{error}</div>
+          <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-100">
+            No pudimos cargar el catálogo. {error}
+          </div>
         )}
         {!loading && !error && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
