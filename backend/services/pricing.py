@@ -196,6 +196,62 @@ def parse_in_stock(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "true", "t", "yes", "y", "si", "sí"}
 
 
+PRICE_SOURCES = {"csv", "manual", "cron"}
+
+
+def parse_currency(value: Any) -> str:
+    if value is None or str(value).strip() == "":
+        return "MXN"
+    code = str(value).strip().upper()
+    if len(code) != 3 or not code.isalpha():
+        raise ValueError("currency debe ser un código de 3 letras")
+    return code
+
+
+def parse_shipping_cost(value: Any) -> Decimal | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        amount = parse_price(value)
+    except ValueError as exc:
+        message = str(exc)
+        if "negativo" in message:
+            raise ValueError("shipping_cost no puede ser negativo") from exc
+        raise ValueError("shipping_cost inválido") from exc
+    return amount
+
+
+def parse_seller(value: Any) -> str | None:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 120:
+        raise ValueError("seller es demasiado largo")
+    return cleaned
+
+
+def parse_condition(value: Any) -> str:
+    if value is None or str(value).strip() == "":
+        return "new"
+    cleaned = str(value).strip().lower()
+    if len(cleaned) > 32:
+        raise ValueError("condition es demasiado largo")
+    return cleaned
+
+
+def parse_source(value: Any, default: str) -> str:
+    """csv en el script, manual en el admin, cron en lo que escriba el cron."""
+    if value is None or str(value).strip() == "":
+        chosen = default
+    else:
+        chosen = str(value).strip().lower()
+    if chosen not in PRICE_SOURCES:
+        raise ValueError("source debe ser csv, manual o cron")
+    return chosen
+
+
 async def _find_listing(
     db: AsyncSession,
     *,
@@ -234,15 +290,38 @@ async def _find_listing(
     return dict(row) if row else None
 
 
-async def insert_price_batch(db: AsyncSession, items: list[dict[str, Any]]) -> dict[str, Any]:
+async def insert_price_batch(
+    db: AsyncSession,
+    items: list[dict[str, Any]],
+    *,
+    source: str = "manual",
+) -> dict[str, Any]:
+    """Inserta observaciones. `source` es el origen cuando la fila no trae uno.
+
+    El cron de alertas no escribe precios. Quien llegue a escribirlos desde ahí
+    debe llamar con source='cron'.
+    """
     inserted = 0
     ids: list[str] = []
     errors: list[dict[str, Any]] = []
     insert_sql = text(
         """
-        INSERT INTO price_history (listing_id, product_id, price, in_stock, currency, scraped_at)
-        VALUES (:listing_id, :product_id, :price, :in_stock, 'MXN', clock_timestamp())
-        RETURNING id
+        WITH saved AS (
+          INSERT INTO price_history (
+            listing_id, product_id, price, in_stock, currency,
+            shipping_cost, seller, condition, source, scraped_at
+          )
+          VALUES (
+            :listing_id, :product_id, :price, :in_stock, :currency,
+            :shipping_cost, :seller, :condition, :source, clock_timestamp()
+          )
+          RETURNING id, listing_id, scraped_at
+        )
+        UPDATE listings
+        SET last_checked_at = saved.scraped_at
+        FROM saved
+        WHERE listings.id = saved.listing_id
+        RETURNING saved.id
         """
     )
 
@@ -254,6 +333,11 @@ async def insert_price_batch(db: AsyncSession, items: list[dict[str, Any]]) -> d
         try:
             price = parse_price(item.get("price"))
             in_stock = parse_in_stock(item.get("in_stock", True))
+            currency = parse_currency(item.get("currency"))
+            shipping_cost = parse_shipping_cost(item.get("shipping_cost"))
+            seller = parse_seller(item.get("seller"))
+            condition = parse_condition(item.get("condition"))
+            row_source = parse_source(item.get("source"), source)
         except ValueError as exc:
             errors.append({"row": index, "error": str(exc)})
             continue
@@ -290,6 +374,11 @@ async def insert_price_batch(db: AsyncSession, items: list[dict[str, Any]]) -> d
                             "product_id": str(listing["product_id"]),
                             "price": price,
                             "in_stock": in_stock,
+                            "currency": currency,
+                            "shipping_cost": shipping_cost,
+                            "seller": seller,
+                            "condition": condition,
+                            "source": row_source,
                         },
                     )
                 ).scalar_one()

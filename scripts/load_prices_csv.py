@@ -2,6 +2,7 @@
 """Carga un CSV de precios con la misma lógica que POST /admin/prices.
 
 Columnas: store, external_id, size, price, in_stock.
+Opcionales: currency (MXN), shipping_cost, seller, condition (new), source (csv).
 
 Uso, desde la raíz del repo, con DATABASE_URL en el entorno o en backend/.env:
 
@@ -41,10 +42,23 @@ def read_rows(path: Path) -> list[dict[str, str]]:
                 "size": (row.get("size") or "").strip(),
                 "price": (row.get("price") or "").strip(),
                 "in_stock": (row.get("in_stock") or "").strip(),
+                "currency": _optional(row, "currency"),
+                "shipping_cost": _optional(row, "shipping_cost"),
+                "seller": _optional(row, "seller"),
+                "condition": _optional(row, "condition"),
+                "source": _optional(row, "source"),
             }
             for row in reader
             if any((value or "").strip() for value in row.values())
         ]
+
+
+def _optional(row: dict[str, str | None], name: str) -> str | None:
+    value = row.get(name)
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
 
 
 async def main() -> int:
@@ -59,7 +73,7 @@ async def main() -> int:
         raise SystemExit("El CSV no tiene filas")
 
     async with async_session_maker() as session:
-        result = await insert_price_batch(session, rows)
+        result = await insert_price_batch(session, rows, source="csv")
         await session.commit()
 
     print(

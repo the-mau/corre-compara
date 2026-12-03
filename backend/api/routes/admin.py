@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies import require_admin
@@ -21,6 +21,50 @@ class PriceIn(BaseModel):
     size: str | None = None
     price: Decimal
     in_stock: bool = True
+    currency: str = "MXN"
+    shipping_cost: Decimal | None = None
+    seller: str | None = None
+    condition: str = "new"
+    source: str | None = None
+
+    @field_validator("currency")
+    @classmethod
+    def currency_code(cls, value: str) -> str:
+        code = (value or "MXN").strip().upper()
+        if len(code) != 3 or not code.isalpha():
+            raise ValueError("currency debe ser un código de 3 letras")
+        return code
+
+    @field_validator("shipping_cost")
+    @classmethod
+    def shipping_non_negative(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and value < 0:
+            raise ValueError("shipping_cost no puede ser negativo")
+        return value
+
+    @field_validator("condition")
+    @classmethod
+    def condition_value(cls, value: str) -> str:
+        cleaned = (value or "new").strip().lower()
+        return cleaned or "new"
+
+    @field_validator("seller")
+    @classmethod
+    def seller_value(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("source")
+    @classmethod
+    def source_value(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip().lower()
+        if cleaned not in {"csv", "manual", "cron"}:
+            raise ValueError("source debe ser csv, manual o cron")
+        return cleaned
 
 
 class ListingIn(BaseModel):
@@ -41,7 +85,7 @@ async def load_prices(
 ) -> dict[str, Any]:
     if not body:
         raise HTTPException(status_code=400, detail="La lista de precios está vacía")
-    result = await insert_price_batch(db, [item.model_dump() for item in body])
+    result = await insert_price_batch(db, [item.model_dump() for item in body], source="manual")
     await db.commit()
     return result
 
