@@ -154,8 +154,8 @@ async def get_quarantine(
     _: None = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    if status not in {"pending", "approved", "rejected"}:
-        raise HTTPException(status_code=400, detail="status debe ser pending, approved o rejected")
+    if status not in {"pending", "approved", "rejected", "promoted"}:
+        raise HTTPException(status_code=400, detail="status debe ser pending, approved, rejected o promoted")
     rows = await list_quarantine(db, status=status)
     return [_quarantine_row(row) for row in rows]
 

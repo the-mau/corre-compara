@@ -228,7 +228,7 @@ async def _previous_quarantine(
     listing_id: str,
     collector: str,
     run_id: str,
-) -> tuple[Decimal, str] | None:
+) -> tuple[Decimal, str, str, str] | None:
     row = (
         await db.execute(
             text(
@@ -254,15 +254,23 @@ async def _previous_quarantine(
     raw_price = payload.get("price")
     if raw_price is None or row["quarantine_id"] is None:
         return None
-    return Decimal(str(raw_price)), str(row["quarantine_id"])
+    return Decimal(str(raw_price)), str(row["quarantine_id"]), str(row["collector"]), str(row["run_id"])
 
 
-async def _approve_by_coincidence(db: AsyncSession, quarantine_id: str) -> None:
+async def _promote_original(
+    db: AsyncSession,
+    *,
+    quarantine_id: str,
+    price_history_id: str,
+    collector: str,
+    run_id: str,
+) -> None:
+    """Cierra la fila original. El precio ya quedó en price_history una sola vez."""
     await db.execute(
         text(
             """
             UPDATE price_quarantine
-            SET status = 'approved',
+            SET status = 'promoted',
                 reviewed_at = now(),
                 reason = :reason
             WHERE id = :id
@@ -270,6 +278,30 @@ async def _approve_by_coincidence(db: AsyncSession, quarantine_id: str) -> None:
             """
         ),
         {"id": quarantine_id, "reason": _COINCIDENCE},
+    )
+    await db.execute(
+        text(
+            """
+            UPDATE ingest_observations
+            SET status = 'promoted',
+                price_history_id = :price_history_id
+            WHERE quarantine_id = :id
+              AND status = 'quarantined'
+            """
+        ),
+        {"id": quarantine_id, "price_history_id": price_history_id},
+    )
+    await db.execute(
+        text(
+            """
+            UPDATE ingest_runs
+            SET accepted = accepted + 1,
+                quarantined = GREATEST(quarantined - 1, 0)
+            WHERE collector = :collector
+              AND run_id = :run_id
+            """
+        ),
+        {"collector": collector, "run_id": run_id},
     )
 
 
@@ -432,6 +464,8 @@ async def ingest_prices(
                     previous = await _previous_quarantine(db, listing_id, collector, run_id) if far else None
                     previous_price = None if previous is None else previous[0]
                     previous_id = None if previous is None else previous[1]
+                    previous_collector = None if previous is None else previous[2]
+                    previous_run = None if previous is None else previous[3]
                     promote = previous_price is not None and _within(item["price"], previous_price, Decimal("0.02"))
                     if far and not promote:
                         reason = f"difiere más del 40% de {baseline_name}"
@@ -471,8 +505,14 @@ async def ingest_prices(
                         outcome = ("quarantined", reason)
                     else:
                         price_id = await _save_price(db, listing, item)
-                        if promote and previous_id:
-                            await _approve_by_coincidence(db, previous_id)
+                        if promote and previous_id and previous_collector and previous_run:
+                            await _promote_original(
+                                db,
+                                quarantine_id=previous_id,
+                                price_history_id=price_id,
+                                collector=previous_collector,
+                                run_id=previous_run,
+                            )
                         stored = await _remember(
                             db,
                             run_id=run_id,

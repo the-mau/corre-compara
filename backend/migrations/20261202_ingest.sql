@@ -18,10 +18,15 @@ CREATE TABLE IF NOT EXISTS price_quarantine (
   payload jsonb NOT NULL,
   reason text NOT NULL,
   status text NOT NULL DEFAULT 'pending'
-    CHECK (status IN ('pending', 'approved', 'rejected')),
+    CHECK (status IN ('pending', 'approved', 'rejected', 'promoted')),
   created_at timestamptz NOT NULL DEFAULT now(),
   reviewed_at timestamptz
 );
+
+-- Una fila promovida por coincidencia no vuelve a quedar pending.
+ALTER TABLE price_quarantine DROP CONSTRAINT IF EXISTS price_quarantine_status_check;
+ALTER TABLE price_quarantine ADD CONSTRAINT price_quarantine_status_check
+  CHECK (status IN ('pending', 'approved', 'rejected', 'promoted'));
 
 CREATE INDEX IF NOT EXISTS idx_price_quarantine_pending
   ON price_quarantine (created_at)
@@ -59,11 +64,15 @@ CREATE TABLE IF NOT EXISTS ingest_observations (
   run_id text NOT NULL,
   listing_id uuid NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
   collector text NOT NULL,
-  status text NOT NULL CHECK (status IN ('accepted', 'quarantined', 'out_of_stock')),
+  status text NOT NULL CHECK (status IN ('accepted', 'quarantined', 'out_of_stock', 'promoted')),
   quarantine_id uuid REFERENCES price_quarantine(id) ON DELETE SET NULL,
   price_history_id uuid REFERENCES price_history(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE ingest_observations DROP CONSTRAINT IF EXISTS ingest_observations_status_check;
+ALTER TABLE ingest_observations ADD CONSTRAINT ingest_observations_status_check
+  CHECK (status IN ('accepted', 'quarantined', 'out_of_stock', 'promoted'));
 
 -- La pareja es por recolector: dos recolectores pueden usar el mismo run_id.
 ALTER TABLE ingest_observations
@@ -98,7 +107,7 @@ ALTER TABLE ingest_observations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ingest_watch_notices ENABLE ROW LEVEL SECURITY;
 
 COMMENT ON TABLE price_quarantine IS
-  'Precios dudosos de un recolector. No entran a price_history hasta aprobarlos.';
+  'Precios dudosos. pending no entra a price_history. promoted ya coincidió con otra corrida y el precio quedó una sola vez.';
 COMMENT ON COLUMN price_history.notes IS
   'Nota del recolector, texto plano. No se interpreta ni se muestra como HTML.';
 COMMENT ON TABLE ingest_watch_notices IS
