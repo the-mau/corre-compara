@@ -220,12 +220,20 @@ async def _baseline(db: AsyncSession, listing_id: str) -> tuple[Decimal | None, 
     return None, ""
 
 
-async def _previous_quarantine(db: AsyncSession, listing_id: str, run_id: str) -> Decimal | None:
+_COINCIDENCE = "aprobada por coincidencia con una corrida posterior"
+
+
+async def _previous_quarantine(
+    db: AsyncSession,
+    listing_id: str,
+    collector: str,
+    run_id: str,
+) -> tuple[Decimal, str] | None:
     row = (
         await db.execute(
             text(
                 """
-                SELECT io.run_id, io.status, q.payload
+                SELECT io.collector, io.run_id, io.status, q.id AS quarantine_id, q.status AS quarantine_status, q.payload
                 FROM ingest_observations io
                 LEFT JOIN price_quarantine q ON q.id = io.quarantine_id
                 WHERE io.listing_id = :listing_id
@@ -236,15 +244,33 @@ async def _previous_quarantine(db: AsyncSession, listing_id: str, run_id: str) -
             {"listing_id": listing_id},
         )
     ).mappings().first()
-    if not row or row["status"] != "quarantined" or row["run_id"] == run_id or not row["payload"]:
+    if not row or row["status"] != "quarantined" or row["quarantine_status"] != "pending" or not row["payload"]:
+        return None
+    if row["collector"] == collector and row["run_id"] == run_id:
         return None
     payload = row["payload"]
     if isinstance(payload, str):
         payload = json.loads(payload)
     raw_price = payload.get("price")
-    if raw_price is None:
+    if raw_price is None or row["quarantine_id"] is None:
         return None
-    return Decimal(str(raw_price))
+    return Decimal(str(raw_price)), str(row["quarantine_id"])
+
+
+async def _approve_by_coincidence(db: AsyncSession, quarantine_id: str) -> None:
+    await db.execute(
+        text(
+            """
+            UPDATE price_quarantine
+            SET status = 'approved',
+                reviewed_at = now(),
+                reason = :reason
+            WHERE id = :id
+              AND status = 'pending'
+            """
+        ),
+        {"id": quarantine_id, "reason": _COINCIDENCE},
+    )
 
 
 async def _save_price(db: AsyncSession, listing: dict[str, Any], item: dict[str, Any]) -> str:
@@ -287,7 +313,7 @@ async def _remember(
                 VALUES (
                   :run_id, :listing_id, :collector, :status, :quarantine_id, :price_history_id
                 )
-                ON CONFLICT (run_id, listing_id) DO NOTHING
+                ON CONFLICT (collector, run_id, listing_id) DO NOTHING
                 RETURNING id
                 """
             ),
@@ -304,16 +330,18 @@ async def _remember(
     return row is not None
 
 
-async def _already_seen(db: AsyncSession, run_id: str, listing_id: str) -> bool:
+async def _already_seen(db: AsyncSession, collector: str, run_id: str, listing_id: str) -> bool:
     row = (
         await db.execute(
             text(
                 """
                 SELECT 1 FROM ingest_observations
-                WHERE run_id = :run_id AND listing_id = :listing_id
+                WHERE collector = :collector
+                  AND run_id = :run_id
+                  AND listing_id = :listing_id
                 """
             ),
-            {"run_id": run_id, "listing_id": listing_id},
+            {"collector": collector, "run_id": run_id, "listing_id": listing_id},
         )
     ).first()
     return row is not None
@@ -363,7 +391,7 @@ async def ingest_prices(
             continue
 
         listing_id = str(listing["id"])
-        if await _already_seen(db, run_id, listing_id):
+        if await _already_seen(db, collector, run_id, listing_id):
             details.append(
                 {
                     "external_id": item["external_id"],
@@ -401,8 +429,10 @@ async def ingest_prices(
                 else:
                     baseline, baseline_name = await _baseline(db, listing_id)
                     far = baseline is not None and not _within(item["price"], baseline, Decimal("0.40"))
-                    previous = await _previous_quarantine(db, listing_id, run_id) if far else None
-                    promote = previous is not None and _within(item["price"], previous, Decimal("0.02"))
+                    previous = await _previous_quarantine(db, listing_id, collector, run_id) if far else None
+                    previous_price = None if previous is None else previous[0]
+                    previous_id = None if previous is None else previous[1]
+                    promote = previous_price is not None and _within(item["price"], previous_price, Decimal("0.02"))
                     if far and not promote:
                         reason = f"difiere más del 40% de {baseline_name}"
                         quarantine_id = (
@@ -441,6 +471,8 @@ async def ingest_prices(
                         outcome = ("quarantined", reason)
                     else:
                         price_id = await _save_price(db, listing, item)
+                        if promote and previous_id:
+                            await _approve_by_coincidence(db, previous_id)
                         stored = await _remember(
                             db,
                             run_id=run_id,
@@ -556,7 +588,25 @@ async def approve_quarantine(db: AsyncSession, quarantine_id: str) -> dict[str, 
         "condition": payload.get("condition") or "new",
         "notes": payload.get("notes"),
     }
-    price_id = await _save_price(db, dict(listing), item)
+    existing_id = (
+        await db.execute(
+            text(
+                """
+                SELECT id
+                FROM price_history
+                WHERE listing_id = :listing_id
+                  AND price = :price
+                ORDER BY scraped_at DESC, id DESC
+                LIMIT 1
+                """
+            ),
+            {"listing_id": str(listing["id"]), "price": item["price"]},
+        )
+    ).scalar_one_or_none()
+    if existing_id is None:
+        price_id = await _save_price(db, dict(listing), item)
+    else:
+        price_id = str(existing_id)
     await db.execute(
         text(
             """
@@ -568,7 +618,7 @@ async def approve_quarantine(db: AsyncSession, quarantine_id: str) -> dict[str, 
         {"id": quarantine_id},
     )
     await db.commit()
-    return {"status": "approved", "price_history_id": price_id}
+    return {"status": "approved", "price_history_id": price_id, "inserted": existing_id is None}
 
 
 async def reject_quarantine(db: AsyncSession, quarantine_id: str) -> dict[str, Any]:
