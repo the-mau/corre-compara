@@ -2,6 +2,10 @@ import time
 from collections import defaultdict
 
 
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
 def client_ip_from(forwarded_for: str | None, peer: str | None = None) -> str:
     """La última dirección de X-Forwarded-For es la que agregó el proxy. Si no hay, el socket."""
     if forwarded_for:
@@ -51,16 +55,19 @@ class EmailSendLimit:
         self._hits: dict[str, list[float]] = defaultdict(list)
 
     def allow(self, email: str) -> bool:
+        key = normalize_email(email)
+        if not key:
+            return False
         now = self._clock()
         day = 24 * 60 * 60
         hour = 60 * 60
-        recent = [stamp for stamp in self._hits.get(email, []) if now - stamp < day]
+        recent = [stamp for stamp in self._hits.get(key, []) if now - stamp < day]
         sent_this_hour = sum(1 for stamp in recent if now - stamp < hour)
         if sent_this_hour >= self.hour_limit or len(recent) >= self.day_limit:
-            self._hits[email] = recent
+            self._hits[key] = recent
             return False
         recent.append(now)
-        self._hits[email] = recent
+        self._hits[key] = recent
         return True
 
 

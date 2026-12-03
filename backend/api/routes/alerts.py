@@ -4,7 +4,6 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.dependencies import get_current_user
 from db.connection import get_db
 from services.mailer import confirmation_html, confirm_request_html, send_email
-from services.rate_limit import alert_emails, alerts_by_ip, client_ip_from
+from services.rate_limit import alert_emails, alerts_by_ip, client_ip_from, normalize_email
 
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
@@ -50,7 +49,7 @@ async def create_public_alert(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    email = body.email.strip().lower()
+    email = normalize_email(body.email)
     if not _EMAIL.match(email):
         raise HTTPException(status_code=422, detail="Escribe un correo válido")
     if not alerts_by_ip.allow(_client_ip(request)):
@@ -92,7 +91,7 @@ async def create_public_alert(
             text(
                 """
                 SELECT count(*) FROM alerts
-                WHERE lower(email) = :email AND status = 'active'
+                WHERE lower(btrim(email)) = :email AND status = 'active'
                 """
             ),
             {"email": email},
@@ -108,7 +107,7 @@ async def create_public_alert(
 
     already_confirmed = (
         await db.execute(
-            text("SELECT 1 FROM confirmed_emails WHERE email = :email"),
+            text("SELECT 1 FROM confirmed_emails WHERE lower(btrim(email)) = :email"),
             {"email": email},
         )
     ).first()
@@ -195,11 +194,11 @@ async def confirm_public_alert(
             text(
                 """
                 INSERT INTO confirmed_emails (email)
-                VALUES (:email)
+                VALUES (lower(btrim(:email)))
                 ON CONFLICT (email) DO NOTHING
                 """
             ),
-            {"email": row["email"]},
+            {"email": normalize_email(row["email"] or "")},
         )
         product = (
             await db.execute(
@@ -210,7 +209,7 @@ async def confirm_public_alert(
         await db.commit()
         product_name = product["name"] if product else "tu producto"
         email_sent = await send_email(
-            to=row["email"],
+            to=normalize_email(row["email"] or ""),
             subject=f"Alerta lista: {product_name}",
             html_body=confirmation_html(
                 product_name=product_name,
@@ -255,12 +254,12 @@ async def confirm_public_alert(
     raise HTTPException(status_code=404, detail="No encontramos esa alerta")
 
 
-@router.get("/unsubscribe/{token}")
+@router.post("/unsubscribe/{token}")
 async def unsubscribe(
     token: UUID,
-    request: Request,
     db: AsyncSession = Depends(get_db),
-) -> Any:
+) -> dict[str, str]:
+    """Da de baja la alerta. Un GET a esta ruta no existe: no cancela."""
     row = (
         await db.execute(
             text(
@@ -277,20 +276,7 @@ async def unsubscribe(
     await db.commit()
     if not row:
         raise HTTPException(status_code=404, detail="No encontramos esa alerta")
-
-    if "application/json" in request.headers.get("accept", ""):
-        return {"status": "unsubscribed"}
-    return HTMLResponse(
-        """
-        <!doctype html>
-        <meta charset="utf-8">
-        <title>Alerta cancelada</title>
-        <body style="font-family: sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem;">
-          <h1>Listo, cancelamos la alerta</h1>
-          <p>No te vamos a escribir por esta alerta.</p>
-        </body>
-        """
-    )
+    return {"status": "unsubscribed"}
 
 
 @router.get("")
