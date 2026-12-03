@@ -1,8 +1,12 @@
+import hashlib
+import hmac
 import os
 import secrets
 from typing import Any
 
 from fastapi import Depends, Header, HTTPException, status
+
+from services.rate_limit import ingest_by_key
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 
@@ -63,4 +67,24 @@ def require_admin(x_admin_key: str | None = Header(default=None, alias="X-Admin-
         matches = False
     if not matches:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Admin key inválida")
+
+
+def _same_secret(provided: str, expected: str) -> bool:
+    return hmac.compare_digest(
+        hashlib.sha256(provided.encode()).digest(),
+        hashlib.sha256(expected.encode()).digest(),
+    )
+
+
+def require_ingest(x_ingest_key: str | None = Header(default=None, alias="X-Ingest-Key")) -> None:
+    """Solo abre POST /ingest/prices. No sirve para ninguna ruta de admin."""
+    expected = os.getenv("INGEST_API_KEY", "").strip()
+    provided = x_ingest_key or ""
+    if not expected or not provided or not _same_secret(provided, expected):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="No autorizado")
+    if not ingest_by_key.allow(hashlib.sha256(expected.encode()).hexdigest()):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Demasiadas cargas. Intenta en una hora.",
+        )
 
