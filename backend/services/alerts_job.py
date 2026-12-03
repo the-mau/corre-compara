@@ -28,6 +28,7 @@ async def evaluate_alerts(db: AsyncSession) -> dict[str, Any]:
         JOIN products p ON p.id = a.product_id
         WHERE a.status = 'active'
           AND a.email IS NOT NULL
+          AND (a.expires_at IS NULL OR a.expires_at > now())
         ORDER BY a.created_at
         """
     )

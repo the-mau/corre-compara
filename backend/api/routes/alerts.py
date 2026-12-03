@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +25,10 @@ class AlertCreateBody(BaseModel):
 
 
 class PublicAlertBody(BaseModel):
+    """action no es un campo: si el cliente lo manda, se ignora y se guarda notify."""
+
+    model_config = ConfigDict(extra="ignore")
+
     email: str = Field(min_length=3, max_length=254)
     product_id: UUID | None = None
     listing_id: UUID | None = None
@@ -105,9 +109,9 @@ async def create_public_alert(
         await db.execute(
             text(
                 """
-                INSERT INTO alerts (email, product_id, target_price, size, active, status)
-                VALUES (:email, :product_id, :target_price, :size, true, 'active')
-                RETURNING id, email, product_id, target_price, size, status, unsubscribe_token, created_at
+                INSERT INTO alerts (email, product_id, target_price, size, active, status, action)
+                VALUES (:email, :product_id, :target_price, :size, true, 'active', 'notify')
+                RETURNING id, email, product_id, target_price, size, status, action, unsubscribe_token, created_at
                 """
             ),
             {
