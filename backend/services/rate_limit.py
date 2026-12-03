@@ -2,6 +2,17 @@ import time
 from collections import defaultdict
 
 
+def client_ip_from(forwarded_for: str | None, peer: str | None = None) -> str:
+    """La última dirección de X-Forwarded-For es la que agregó el proxy. Si no hay, el socket."""
+    if forwarded_for:
+        parts = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+        if parts:
+            return parts[-1][:64]
+    if peer and peer.strip():
+        return peer.strip()[:64]
+    return "unknown"
+
+
 class SlidingWindow:
     """Límite en memoria. En Railway hay un solo proceso; se reinicia con cada deploy."""
 

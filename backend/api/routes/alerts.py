@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.dependencies import get_current_user
 from db.connection import get_db
 from services.mailer import confirmation_html, send_email
-from services.rate_limit import alerts_by_ip
+from services.rate_limit import alerts_by_ip, client_ip_from
 
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
@@ -40,12 +40,8 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64] or "unknown"
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+    peer = request.client.host if request.client else None
+    return client_ip_from(request.headers.get("x-forwarded-for"), peer)
 
 
 @router.post("/public", status_code=status.HTTP_201_CREATED)

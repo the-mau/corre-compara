@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.connection import get_db
-from services.rate_limit import requests_by_ip
+from services.rate_limit import client_ip_from, requests_by_ip
 
 router = APIRouter(prefix="/product-requests", tags=["product-requests"])
 
@@ -20,12 +20,8 @@ class ProductRequestIn(BaseModel):
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64] or "unknown"
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+    peer = request.client.host if request.client else None
+    return client_ip_from(request.headers.get("x-forwarded-for"), peer)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

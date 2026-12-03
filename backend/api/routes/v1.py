@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.connection import get_db
 from models.v1 import PriceOfferV1, PricePointV1, ProductDetailV1, ProductV1, VerdictV1
 from services.pricing import product_sizes, store_label
-from services.rate_limit import v1_by_ip
+from services.rate_limit import client_ip_from, v1_by_ip
 from services.verdict import offer_total, product_verdict
 
 
@@ -19,12 +19,8 @@ _NOT_FOUND = "No encontramos ese producto."
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64] or "unknown"
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+    peer = request.client.host if request.client else None
+    return client_ip_from(request.headers.get("x-forwarded-for"), peer)
 
 
 async def limit_v1(request: Request) -> None:
